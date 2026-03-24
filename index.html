@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no"/>
+  <title>Lane Runner</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { background: #0a0f1a; display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 100vh; font-family: monospace; }
+    #ui { display: flex; justify-content: space-between; align-items: center; width: 360px; margin-bottom: 8px; }
+    #score-el { font-size: 14px; font-weight: 500; color: #cdd6f4; }
+    #best-el { font-size: 14px; color: #888; }
+    #mute-btn { font-size: 12px; cursor: pointer; padding: 4px 10px; border-radius: 6px; border: 1px solid #2a2a3e; background: #1a1a2e; color: #888; }
+    #wrap { position: relative; width: 360px; }
+    canvas { display: block; border-radius: 12px; border: 1px solid #2a2a3e; width: 360px; height: 560px; }
+    #tap-left, #tap-right {
+      position: absolute; top: 0; bottom: 0; width: 30%;
+      display: flex; align-items: flex-end; justify-content: center;
+      padding-bottom: 24px; cursor: pointer; user-select: none;
+      border-radius: 12px; transition: background 0.1s;
+    }
+    #tap-left  { left: 0; border-top-right-radius: 0; border-bottom-right-radius: 0; }
+    #tap-right { right: 0; border-top-left-radius: 0; border-bottom-left-radius: 0; }
+    #tap-left:active  { background: rgba(137,180,250,0.08); }
+    #tap-right:active { background: rgba(137,180,250,0.08); }
+    .tap-icon { font-size: 22px; color: rgba(137,180,250,0.35); pointer-events: none; }
+    #hint { font-size: 12px; color: #444; margin-top: 8px; }
+  </style>
+</head>
+<body>
+<div id="ui">
+  <span id="score-el">score: 0</span>
+  <span id="best-el">best: 0</span>
+  <button id="mute-btn">mute</button>
+</div>
+<div id="wrap">
+  <canvas id="c" width="360" height="560"></canvas>
+  <div id="tap-left"><span class="tap-icon">◀</span></div>
+  <div id="tap-right"><span class="tap-icon">▶</span></div>
+</div>
+<div id="hint">tap left / right or use ← → keys</div>
+
+<script>
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+const W = canvas.width, H = canvas.height;
+
+// =============================================
+// SWAP YOUR ART HERE
+// =============================================
+const PLAYER_IMG   = 'player.png';
+const OBSTACLE_IMG = 'obstacle.png';
+const COIN_IMG     = 'coin.png';
+// =============================================
+// SWAP YOUR AUDIO HERE
+// =============================================
+const BG_MUSIC  = 'music.mp3';
+const COIN_SFX  = 'coin.mp3';
+const DEATH_SFX = 'death.mp3';
+// =============================================
+
+let muted = false;
+const bgMusic   = new Audio(BG_MUSIC);  bgMusic.loop = true; bgMusic.volume = 0.5;
+const coinAudio  = new Audio(COIN_SFX);  coinAudio.volume = 0.7;
+const deathAudio = new Audio(DEATH_SFX); deathAudio.volume = 0.8;
+
+function playBgMusic()   { if (!muted) bgMusic.play().catch(()=>{}); }
+function stopBgMusic()   { bgMusic.pause(); bgMusic.currentTime = 0; }
+function playCoinSound() { if (!muted) { const s=coinAudio.cloneNode(); s.volume=0.7; s.play().catch(()=>{}); } }
+function playDeathSound(){ if (!muted) { deathAudio.currentTime=0; deathAudio.play().catch(()=>{}); } }
+
+let audioCtx = null;
+function playLaneSound() {
+  if (muted) return;
+  if (!audioCtx) audioCtx = new (window.AudioContext||window.webkitAudioContext)();
+  const osc=audioCtx.createOscillator(), gain=audioCtx.createGain();
+  osc.connect(gain); gain.connect(audioCtx.destination);
+  osc.type='square'; osc.frequency.value=440;
+  gain.gain.setValueAtTime(0.08,audioCtx.currentTime);
+  gain.gain.exponentialRampToValueAtTime(0.001,audioCtx.currentTime+0.05);
+  osc.start(); osc.stop(audioCtx.currentTime+0.05);
+}
+
+document.getElementById('mute-btn').onclick = () => {
+  muted = !muted;
+  document.getElementById('mute-btn').textContent = muted ? 'unmute' : 'mute';
+  if (muted) stopBgMusic(); else if (state.running) playBgMusic();
+};
+
+function loadImg(src) { const img=new Image(); img.src=src; return img; }
+const playerImg   = loadImg(PLAYER_IMG);
+const obstacleImg = loadImg(OBSTACLE_IMG);
+const coinImg     = loadImg(COIN_IMG);
+
+function drawSprite(img,x,y,w,h,fallback){
+  if(img.complete&&img.naturalWidth>0) ctx.drawImage(img,x-w/2,y-h/2,w,h);
+  else fallback(x,y,w,h);
+}
+function fallbackPlayer(x,y,w,h){
+  ctx.fillStyle='#3b6d11'; ctx.beginPath(); ctx.roundRect(x-w/2+4,y-h/2+6,w-8,h-6,4); ctx.fill();
+  ctx.fillStyle='#a6e3a1'; ctx.beginPath(); ctx.roundRect(x-w/2,y-h/2,w,h-8,6); ctx.fill();
+  ctx.fillStyle='#3b6d11'; ctx.fillRect(x-8,y-h/2+4,5,8); ctx.fillRect(x+3,y-h/2+4,5,8);
+}
+function fallbackObstacle(x,y,w,h){
+  ctx.fillStyle='#993556'; ctx.beginPath(); ctx.roundRect(x-w/2,y-h/2,w,h,6); ctx.fill();
+  ctx.fillStyle='#f38ba8'; ctx.beginPath(); ctx.roundRect(x-w/2+3,y-h/2+3,w-6,h-6,4); ctx.fill();
+  ctx.fillStyle='#ffd6e0'; ctx.fillRect(x-8,y-6,7,7); ctx.fillRect(x+1,y-6,7,7);
+}
+function fallbackCoin(x,y,w,h){
+  ctx.fillStyle='#854F0B'; ctx.beginPath(); ctx.arc(x,y,w/2,0,Math.PI*2); ctx.fill();
+  ctx.fillStyle='#FAC775'; ctx.beginPath(); ctx.arc(x,y,w/2-2,0,Math.PI*2); ctx.fill();
+  ctx.fillStyle='#fff9'; ctx.beginPath(); ctx.arc(x-3,y-3,4,0,Math.PI*2); ctx.fill();
+}
+
+const LANES=[90,180,270], LANE_W=72;
+const state={started:false,dead:false,running:false,score:0,best:0,frame:0,speed:3.5,scrollY:0};
+const player={lane:1,x:LANES[1],y:H-100,targetX:LANES[1],w:52,h:52,invincible:0};
+const obstacles=[],coins=[],particles=[];
+const tileRows=[];
+for(let i=0;i<16;i++) tileRows.push({y:i*44});
+
+function laneSwitch(dir){
+  if(!state.started){state.started=true;state.running=true;playBgMusic();return;}
+  if(state.dead){resetGame();return;}
+  const next=player.lane+dir;
+  if(next<0||next>2) return;
+  player.lane=next; player.targetX=LANES[next]; playLaneSound();
+}
+function spawnObstacle(){
+  const lane=Math.floor(Math.random()*3);
+  obstacles.push({x:LANES[lane],y:-40,w:52,h:52,speed:state.speed+Math.random()*0.8});
+}
+function spawnCoin(){
+  const lane=Math.floor(Math.random()*3);
+  coins.push({x:LANES[lane],y:-20,r:16});
+}
+function spawnParticles(x,y,color,count){
+  for(let i=0;i<count;i++){
+    const a=(Math.PI*2*i)/count+Math.random()*0.5,s=Math.random()*3+1;
+    particles.push({x,y,vx:Math.cos(a)*s,vy:Math.sin(a)*s,life:1,color});
+  }
+}
+function resetGame(){
+  state.score=0;state.frame=0;state.speed=3.5;
+  state.dead=false;state.running=true;
+  player.lane=1;player.x=LANES[1];player.targetX=LANES[1];player.invincible=0;
+  obstacles.length=0;coins.length=0;particles.length=0;
+  stopBgMusic();playBgMusic();
+}
+
+let obsTimer=0,coinTimer=0;
+function update(){
+  if(!state.running) return;
+  state.frame++;state.score++;
+  state.speed=3.5+Math.floor(state.score/400)*0.4;
+  if(state.score>state.best) state.best=state.score;
+  state.scrollY=(state.scrollY+state.speed)%44;
+  player.x+=(player.targetX-player.x)*0.18;
+  if(player.invincible>0) player.invincible--;
+  obsTimer++;
+  const interval=Math.max(48,85-Math.floor(state.score/500)*5);
+  if(obsTimer>interval){spawnObstacle();obsTimer=0;}
+  coinTimer++;
+  if(coinTimer>65){spawnCoin();coinTimer=0;}
+  for(let i=obstacles.length-1;i>=0;i--){
+    obstacles[i].y+=obstacles[i].speed;
+    if(obstacles[i].y>H+60){obstacles.splice(i,1);continue;}
+    if(player.invincible<=0){
+      const o=obstacles[i],m=8;
+      if(Math.abs(player.x-o.x)<(player.w/2+o.w/2-m)&&Math.abs(player.y-o.y)<(player.h/2+o.h/2-m)){
+        state.running=false;state.dead=true;
+        spawnParticles(player.x,player.y,'#f38ba8',14);
+        stopBgMusic();playDeathSound();
+      }
+    }
+  }
+  for(let i=coins.length-1;i>=0;i--){
+    coins[i].y+=state.speed;
+    if(coins[i].y>H+20){coins.splice(i,1);continue;}
+    if(Math.abs(player.x-coins[i].x)<26&&Math.abs(player.y-coins[i].y)<26){
+      state.score+=50;spawnParticles(coins[i].x,coins[i].y,'#FAC775',6);
+      coins.splice(i,1);playCoinSound();
+    }
+  }
+  for(let i=particles.length-1;i>=0;i--){
+    const p=particles[i];
+    p.x+=p.vx;p.y+=p.vy;p.life-=0.035;
+    if(p.life<=0) particles.splice(i,1);
+  }
+  document.getElementById('score-el').textContent='score: '+state.score;
+  document.getElementById('best-el').textContent='best: '+state.best;
+}
+
+function draw(){
+  ctx.fillStyle='#0a0f1a';ctx.fillRect(0,0,W,H);
+  tileRows.forEach(row=>{
+    const y=(row.y+state.scrollY)%(16*44);
+    ctx.fillStyle='#1e2d40';ctx.fillRect(0,y,W,1);
+  });
+  LANES.forEach(lx=>{
+    ctx.fillStyle='#0d1620';ctx.fillRect(lx-LANE_W/2+2,0,LANE_W-4,H);
+    ctx.fillStyle='#1e3a5f';ctx.fillRect(lx-LANE_W/2,0,2,H);ctx.fillRect(lx+LANE_W/2-2,0,2,H);
+    for(let ty=state.scrollY%44;ty<H;ty+=44){ctx.fillStyle='#16253a';ctx.fillRect(lx-10,ty,20,12);}
+  });
+  ctx.fillStyle='rgba(137,180,250,0.04)';ctx.fillRect(0,0,108,H);
+  ctx.fillStyle='rgba(137,180,250,0.04)';ctx.fillRect(252,0,108,H);
+  ctx.fillStyle='rgba(137,180,250,0.12)';ctx.font='500 28px monospace';ctx.textAlign='center';
+  ctx.fillText('◀',54,H-32);ctx.fillText('▶',306,H-32);
+  coins.forEach(coin=>drawSprite(coinImg,coin.x,coin.y,coin.r*2,coin.r*2,fallbackCoin));
+  obstacles.forEach(o=>drawSprite(obstacleImg,o.x,o.y,o.w,o.h,fallbackObstacle));
+  particles.forEach(p=>{ctx.globalAlpha=p.life;ctx.fillStyle=p.color;ctx.fillRect(p.x-3,p.y-3,6,6);});
+  ctx.globalAlpha=1;
+  if(!state.dead){
+    const flash=player.invincible>0&&Math.floor(state.frame/4)%2===0;
+    if(!flash) drawSprite(playerImg,player.x,player.y,player.w,player.h,fallbackPlayer);
+  }
+  ctx.textAlign='center';
+  if(!state.started){
+    ctx.fillStyle='rgba(10,15,26,0.88)';ctx.fillRect(0,0,W,H);
+    ctx.fillStyle='#cdd6f4';ctx.font='500 22px monospace';ctx.fillText('lane runner',W/2,H/2-36);
+    ctx.font='13px monospace';ctx.fillStyle='#89b4fa';ctx.fillText('dodge objects, collect coins',W/2,H/2-4);
+    ctx.fillStyle='#555';ctx.fillText('tap left or right to start',W/2,H/2+24);
+    ctx.fillStyle='rgba(137,180,250,0.25)';ctx.font='500 36px monospace';
+    ctx.fillText('◀',72,H/2+80);ctx.fillText('▶',288,H/2+80);
+  }
+  if(state.dead){
+    ctx.fillStyle='rgba(10,15,26,0.88)';ctx.fillRect(0,0,W,H);
+    ctx.fillStyle='#f38ba8';ctx.font='500 20px monospace';ctx.fillText('game over!',W/2,H/2-22);
+    ctx.fillStyle='#cdd6f4';ctx.font='14px monospace';ctx.fillText('score: '+state.score+'   best: '+state.best,W/2,H/2+8);
+    ctx.fillStyle='#555';ctx.font='13px monospace';ctx.fillText('tap to restart',W/2,H/2+34);
+  }
+}
+
+function loop(){update();draw();requestAnimationFrame(loop);}
+loop();
+
+document.addEventListener('keydown',e=>{
+  if(e.key==='ArrowLeft'||e.key==='a'||e.key==='A'){e.preventDefault();laneSwitch(-1);}
+  if(e.key==='ArrowRight'||e.key==='d'||e.key==='D'){e.preventDefault();laneSwitch(1);}
+});
+document.getElementById('tap-left').addEventListener('click',()=>laneSwitch(-1));
+document.getElementById('tap-right').addEventListener('click',()=>laneSwitch(1));
+document.getElementById('tap-left').addEventListener('touchstart',e=>{e.preventDefault();laneSwitch(-1);},{passive:false});
+document.getElementById('tap-right').addEventListener('touchstart',e=>{e.preventDefault();laneSwitch(1);},{passive:false});
+</script>
+</body>
+</html>
